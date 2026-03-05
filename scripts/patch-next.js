@@ -15,7 +15,9 @@ const NEXT_SERVER_DIR = path.join(
   "dist",
 );
 
-const REQUIRE_HELPER = `require(process.cwd()+"/lib/ssr-render.js").renderShellWithSSRErrorBoundary`;
+// Relative require paths from each runtime file to the copied ssr-render.js
+const REQUIRE_FROM_COMPILED = `require("../../server/ssr-render.js").renderShellWithSSRErrorBoundary`;
+const REQUIRE_FROM_SERVER = `require("./ssr-render.js").renderShellWithSSRErrorBoundary`;
 
 // --- Dev runtimes (readable variable names) ---
 
@@ -51,7 +53,7 @@ function buildDevPatch() {
 
   return [
     `renderShell=async(EnhancedApp,EnhancedComponent)=>{`,
-    `return ${REQUIRE_HELPER}(`,
+    `return ${REQUIRE_FROM_COMPILED}(`,
     `()=>{${makeContent}},`,
     `(__el)=>${doRender}`,
     `)}`,
@@ -166,7 +168,7 @@ function patchProdRuntime(filePath) {
 
   const patched = [
     `let ${shellVar}=async(${arg1},${arg2})=>{`,
-    `return ${REQUIRE_HELPER}(`,
+    `return ${REQUIRE_FROM_COMPILED}(`,
     `()=>{${contentCreation}return ${contentVar}},`,
     `(__el)=>${renderIIFE.replace(`element:${contentVar}`, "element:__el")}`,
     `)}`,
@@ -209,7 +211,7 @@ function patchRenderJs() {
 
   const replacement = `        // Always using react concurrent rendering mode with required react version 18.x
         const renderShell = async (EnhancedApp, EnhancedComponent)=>{
-            return ${REQUIRE_HELPER}(
+            return ${REQUIRE_FROM_SERVER}(
                 () => renderContent(EnhancedApp, EnhancedComponent),
                 (element) => (0, _nodewebstreamshelper.renderToInitialFizzStream)({
                     ReactDOMServer: _ReactDOMServerPages.default,
@@ -226,6 +228,12 @@ function patchRenderJs() {
 // --- Main ---
 
 console.log("Patching Next.js for SSR Error Boundary support...\n");
+
+// Copy ssr-render.js into Next.js dist so it's available at runtime (e.g. on Vercel)
+const ssrRenderSrc = path.join(__dirname, "..", "lib", "ssr-render.js");
+const ssrRenderDest = path.join(NEXT_SERVER_DIR, "server", "ssr-render.js");
+fs.copyFileSync(ssrRenderSrc, ssrRenderDest);
+console.log("Copied lib/ssr-render.js -> next/dist/server/ssr-render.js\n");
 
 console.log("Dev runtimes:");
 for (const file of DEV_RUNTIME_FILES) {
