@@ -2,16 +2,16 @@ import React, { createContext, useContext } from "react";
 
 // --- Shared context (singleton via Symbol.for, see ssr-render.js) ---
 
-type SSRErrorInfo = { boundaryId: string; error: Error } | null;
+type SSRErrors = Map<string, Error> | null;
 
 const SSR_ERROR_CONTEXT_KEY = Symbol.for("ssr-error-boundary-context");
 const _g = globalThis as Record<symbol, unknown>;
 
-function getSSRErrorContext(): React.Context<SSRErrorInfo> {
+function getSSRErrorContext(): React.Context<SSRErrors> {
   if (!_g[SSR_ERROR_CONTEXT_KEY]) {
-    _g[SSR_ERROR_CONTEXT_KEY] = createContext<SSRErrorInfo>(null);
+    _g[SSR_ERROR_CONTEXT_KEY] = createContext<SSRErrors>(null);
   }
-  return _g[SSR_ERROR_CONTEXT_KEY] as React.Context<SSRErrorInfo>;
+  return _g[SSR_ERROR_CONTEXT_KEY] as React.Context<SSRErrors>;
 }
 
 // --- SSRBoundaryError ---
@@ -82,8 +82,8 @@ export class SSRErrorBoundary extends React.Component<
 
     return (
       <SSRErrorContext.Consumer>
-        {(ssrError) => {
-          if (ssrError && ssrError.boundaryId === this.props.id) {
+        {(ssrErrors) => {
+          if (ssrErrors && ssrErrors.has(this.props.id)) {
             return this.props.fallback;
           }
           return (

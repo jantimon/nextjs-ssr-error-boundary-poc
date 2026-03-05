@@ -58,6 +58,31 @@ function SecretFallback() {
   );
 }
 
+function LaunchCodes() {
+  const throwToParentErrorBoundary = useThrowToParentErrorBoundary();
+  throwToParentErrorBoundary("Launch codes are never transmitted over HTTP!");
+
+  return <p>The launch codes are: ████████</p>;
+}
+
+function LaunchCodesFallback() {
+  return (
+    <div
+      style={{
+        padding: "2rem",
+        background: "#f8d7da",
+        borderRadius: "12px",
+        color: "#721c24",
+        border: "2px dashed #721c24",
+        textAlign: "center",
+      }}
+    >
+      <h2>REDACTED</h2>
+      <p>launch codes cannot be displayed on a web page. Nice try.</p>
+    </div>
+  );
+}
+
 interface TopSecretProps {
   secret: string | null;
 }
@@ -97,16 +122,20 @@ export default function TopSecret({ secret }: TopSecretProps) {
           wrapped in an <code>&lt;SSRErrorBoundary&gt;</code>.
         </p>
 
-        <div style={{ margin: "2rem 0" }}>
+        <div style={{ margin: "2rem 0", display: "flex", flexDirection: "column", gap: "1rem" }}>
           <SSRErrorBoundary id="secret" fallback={<SecretFallback />}>
             <SecretContent secret={secret} />
+          </SSRErrorBoundary>
+
+          <SSRErrorBoundary id="launch-codes" fallback={<LaunchCodesFallback />}>
+            <LaunchCodes />
           </SSRErrorBoundary>
         </div>
 
         <p style={{ color: "#666" }}>
-          This paragraph renders normally regardless of whether the secret
-          content threw an error. View the page source to confirm everything was
-          server-rendered.
+          This paragraph renders normally regardless of whether the components
+          above threw errors. Both boundaries are caught independently during SSR.
+          View the page source to confirm everything was server-rendered.
         </p>
       </div>
     </>
