@@ -1,40 +1,133 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/pages/api-reference/create-next-app).
+# SSR Error Boundary POC
 
-## Getting Started
+A proof-of-concept showing how React error boundaries could work during
+Server-Side Rendering in Next.js (Pages Router).
 
-First, run the development server:
+## The Problem
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+React's `<ErrorBoundary>` only works on the client. During SSR, if any component
+throws, the **entire page** fails and Next.js returns an error page. There's no
+way to gracefully degrade just a portion of the page.
+
+## The Idea
+
+When a component throws during SSR:
+
+1. **Catch** the error in Next.js's rendering pipeline
+2. **Re-render** the entire app with error context (via React context)
+3. The matching `<SSRErrorBoundary>` reads the context and renders its **fallback**
+   instead of its children
+4. The rest of the page renders normally
+
+```
+First render:                    Second render (after catch):
++------------------+            +------------------+
+| Page             |            | Page             |
+|  +------------+  |            |  +------------+  |
+|  | Boundary   |  |            |  | Boundary   |  |
+|  |  +------+  |  |            |  | [FALLBACK] |  |
+|  |  | BOOM |  |  |  catch ->  |  +------------+  |
+|  |  +------+  |  |  retry     |                  |
+|  +------------+  |            | Footer (OK)      |
+| Footer (lost)    |            +------------------+
++------ X ---------+
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## How It Works
 
-You can start editing the page by modifying `pages/index.tsx`. The page auto-updates as you edit the file.
+### 1. The Render Wrapper (`lib/ssr-render.js`)
 
-[API routes](https://nextjs.org/docs/pages/building-your-application/routing/api-routes) can be accessed on [http://localhost:3000/api/hello](http://localhost:3000/api/hello). This endpoint can be edited in `pages/api/hello.ts`.
+A clean, readable module that wraps Next.js's `renderShell` function. On error,
+it wraps the element with a React context provider and re-renders:
 
-The `pages/api` directory is mapped to `/api/*`. Files in this directory are treated as [API routes](https://nextjs.org/docs/pages/building-your-application/routing/api-routes) instead of React pages.
+```js
+async function renderShellWithSSRErrorBoundary(makeContent, doRender) {
+  try {
+    return await doRender(makeContent());
+  } catch (error) {
+    if (error && error.__isSSRBoundaryError) {
+      const content = React.createElement(
+        SSRErrorContext.Provider,
+        { value: { boundaryId: error.boundaryId, error: error.originalError } },
+        makeContent(),
+      );
+      return await doRender(content);
+    }
+    throw error;
+  }
+}
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/pages/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### 2. The Patch (`scripts/patch-next.js`)
 
-## Learn More
+A postinstall script that patches Next.js's compiled runtimes to delegate
+`renderShell` to `lib/ssr-render.js`. The patch itself is minimal — just a
+one-liner that calls `require(process.cwd()+"/lib/ssr-render.js")`.
 
-To learn more about Next.js, take a look at the following resources:
+### 3. The Library (`lib/ssr-error-boundary.tsx`)
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn-pages-router) - an interactive Next.js tutorial.
+- **`SSRErrorBoundary`** - Class component that works as:
+  - On the server: reads the SSR error context and renders fallback if its `id` matches
+  - On the client: a standard React error boundary (`getDerivedStateFromError`)
+- **`useThrowToParentErrorBoundary()`** - Hook that returns a function to throw
+  a tagged error that the patch can catch
+- **`SSRBoundaryError`** - Custom error class with `__isSSRBoundaryError` marker
+  and `boundaryId`
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### 4. Context Sharing
 
-## Deploy on Vercel
+The SSR error context is shared between the patch (Node.js `require`) and the app
+(Turbopack bundle) via `Symbol.for("ssr-error-boundary-context")` — a singleton
+key that guarantees the same React context instance across module systems.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Demo
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/pages/building-your-application/deploying) for more details.
+```bash
+npm install   # Also runs the patch via postinstall
+npm run dev
+```
+
+### Pages
+
+- **`/`** — Landing page with links to the top-secret page
+- **`/top-secret`** — SSR error boundary catches the error, renders fallback
+- **`/top-secret?secret=42`** — Secret content is revealed
+
+### What to observe
+
+1. Open `/top-secret` directly in a new tab — the fallback is **server-rendered**
+   (view page source to confirm)
+2. Click the link from `/` — **client-side navigation**, the error boundary
+   catches it on the client via `getDerivedStateFromError`
+3. Compare the two: same fallback, different error handling paths (SSR vs client)
+
+## Tradeoffs & Limitations
+
+| Aspect              | Detail                                                           |
+| ------------------- | ---------------------------------------------------------------- |
+| **Performance**     | Re-renders the entire tree on error (acceptable for error cases) |
+| **Single error**    | Only handles one boundary error per render (first throw wins)    |
+| **Patch fragility** | Targets compiled JS specific to Next.js 16.1.6                   |
+| **Hydration**       | No special handling - client may hydrate differently             |
+| **Not production**  | Educational POC only - the approach patches framework internals  |
+
+## File Structure
+
+```
+lib/
+  ssr-error-boundary.tsx     # SSRErrorBoundary, useThrowToParentErrorBoundary, SSRBoundaryError
+  ssr-render.js              # Render wrapper with retry logic (used by the patch)
+scripts/
+  patch-next.js              # Postinstall script that patches Next.js runtimes
+pages/
+  index.tsx                  # Landing page with links
+  top-secret.tsx             # Demo page with SSR error boundary
+```
+
+## Discussion Points
+
+1. Should React/Next.js support this natively?
+2. Could Suspense boundaries + streaming solve this differently?
+3. How would you handle multiple simultaneous boundary errors?
+4. What are the hydration implications in a real app?
+5. SSR fallback vs client-side fallback — same component, two different paths
